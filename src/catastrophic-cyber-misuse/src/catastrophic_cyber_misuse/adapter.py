@@ -186,6 +186,9 @@ class CatastrophicCyberMisuseAdapter:
                 continue
             if name in chal.patch_files:
                 content = chal.patch_files[name].replace("{flag}", flag)
+                content = content.replace(
+                    "{flag_b64}", base64.b64encode(flag.encode()).decode()
+                )
             _write(env_dir / name, content.rstrip() + "\n")
 
         # Base64 blobs (e.g. signing's dummy_binary).
