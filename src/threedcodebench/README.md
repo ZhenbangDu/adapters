@@ -311,6 +311,7 @@ Reproduction:
   - It bakes the hidden reference first, and from then on `tests/reference/` and the baked reference GLB are readable by root only.
   - It runs the script (render, then GLB export) as the unprivileged account `grader`, in a scratch directory under `/tmp`. The script cannot read the reference or write `/logs/verifier`.
   - It kills any processes the script leaves behind, then copies only regular files from the script's output directory (no symlinks) into `/logs/verifier/eval/generated/`.
+  - As root it writes nothing inside that directory, and reads the helpers' JSON logs there without following symlinks. Blender's console output and the records written when a helper times out or leaves no log go to the root-owned `/logs/verifier/eval/generated/logs/` instead. Otherwise a symlink planted by the script during the render could make root overwrite the baked reference when the export starts. That was found in review and reproduced with the previous grader: the task's Chamfer and Uni3D then dropped out of the conditional means. With the current grader, the planted symlink has no effect.
 
   Before this change, a script could `exec` `/tests/reference/<Instance>.py` and score at the oracle's level on Chamfer and Uni3D (found in review; executability, the reward, was unaffected). With the change, that script scores like a plain cube (Chamfer 0.089, Uni3D 0.072 on `armchair-seed0`).
 
@@ -342,7 +343,7 @@ Reproduction:
 - **Image build is slow or times out:** the Blender 5.0.0 archive is ~390 MB and the grading image also downloads ~6.6 GB of weights; build once with Docker layer caching (all tasks share the same layers, only the final `COPY` of `tests/` differs) or raise `--environment-build-timeout-multiplier`.
 - **Model step fails (`neural_metrics.py`):** see `verifier/eval/neural_metrics.log`; the trial records a grader error and no reward. Out-of-memory is the usual cause when the runtime enforces a smaller memory limit than the 16 GB requested.
 - **`ERR_TIMEOUT` on heavy scripts under high concurrency:** Cycles uses every visible core; reduce `-n` when running many trials on one host.
-- **Inspecting a failure:** `verifier/metrics.json` has the stage statuses and tracebacks; `verifier/eval/generated/` holds the copied script, renders, GLB and Blender logs.
+- **Inspecting a failure:** `verifier/metrics.json` has the stage statuses and tracebacks; `verifier/eval/generated/` holds the copied script, renders and GLB, and `verifier/eval/generated/logs/` the Blender console output of the agent's script.
 
 ## Citation
 
