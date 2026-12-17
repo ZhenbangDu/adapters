@@ -6,8 +6,8 @@ The shape metric needs per-trial raw values, so each trial's verifier writes
 /logs/verifier/metrics.json; this script turns those into the numbers the
 paper reports (Table 2, coding-agent rows):
 
-  executability     fraction of tasks whose script ran, produced >= 1 mesh and
-                    rendered 4 views (trials without metrics count as 0)
+  executability     fraction of scored trials whose script ran, produced >= 1
+                    mesh and rendered 4 views (a missing script counts as 0)
   cd / cd_yawmin    conditional mean Chamfer distance over tasks whose
                     generated GLB loaded (upstream `conditional_mean`);
                     penalized: failures scored as 1.5 x the worst valid CD
@@ -17,6 +17,11 @@ paper reports (Table 2, coding-agent rows):
                     (upstream metrics/text_image_similarity.py)
   uni3d             Uni3D 3D-3D cosine, conditional over tasks with a value;
                     penalized: others count as 0 (upstream metrics/shape_uni3d.py)
+
+Trials voided by an infrastructure failure (no metrics.json, or a grader error
+recorded in it, for which evaluate.py writes no reward) are not agent outcomes:
+they are listed and kept out of every denominator. --expected-tasks only
+reports how many trials are missing altogether.
 
 Usage:
   python aggregate_metrics.py <job_dir> [<job_dir> ...] [--expected-tasks 212]
@@ -32,21 +37,33 @@ import math
 from pathlib import Path
 
 
-def load_job(job_dir: Path) -> list[dict]:
-    rows = []
+def load_job(job_dir: Path) -> tuple[list[dict], list[str]]:
+    """Scored trials, and the trials voided by an infrastructure failure: no
+    metrics.json (the verifier never finished) or a grader error recorded in it
+    (evaluate.py writes no reward then). Voided trials are not agent outcomes,
+    so they are reported but kept out of every denominator."""
+    rows, voided = [], []
     for trial in sorted(p for p in job_dir.iterdir() if p.is_dir()):
         m = trial / "verifier" / "metrics.json"
-        if m.is_file():
-            rows.append(json.loads(m.read_text()))
-        else:
-            rows.append({"instance": trial.name.split("__")[0], "executability": 0, "missing_metrics": True})
-    return rows
+        if not m.is_file():
+            voided.append(f"{trial.name}: no metrics.json")
+            continue
+        r = json.loads(m.read_text())
+        if r.get("verifier_error"):
+            voided.append(f"{trial.name}: verifier_error")
+            continue
+        rows.append(r)
+    return rows, voided
 
 
-def summarize(rows: list[dict], expected: int | None) -> dict:
-    n = expected or len(rows)
+def summarize(rows: list[dict], voided: list[str], expected: int | None) -> dict:
+    n = len(rows)
+    if n == 0:
+        return {"n_trials": 0, "n_voided": len(voided), "voided": voided}
     exec_rate = sum(int(r.get("executability") == 1) for r in rows) / n
-    out = {"n_trials": len(rows), "n_tasks": n, "executability": exec_rate}
+    out = {"n_trials": n, "n_tasks": n, "n_voided": len(voided), "voided": voided,
+           "n_missing": None if expected is None else max(expected - n - len(voided), 0),
+           "executability": exec_rate}
     for key in ("cd", "cd_yawmin"):
         valid = [r[key] for r in rows if r.get("chamfer_status") == "OK" and r.get(key) is not None]
         out[f"{key}_n_valid"] = len(valid)
@@ -68,8 +85,6 @@ def summarize(rows: list[dict], expected: int | None) -> dict:
     out["uni3d_n_valid"] = len(uni)
     out["uni3d_conditional"] = sum(uni) / len(uni) if uni else None
     out["uni3d_penalized"] = sum(uni) / n
-
-    out["missing_metrics"] = sum(1 for r in rows if r.get("missing_metrics"))
     return out
 
 
@@ -84,17 +99,18 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("job_dirs", nargs="+", type=Path)
     p.add_argument("--expected-tasks", type=int, default=None,
-                   help="Denominator for rates (default: number of trials found)")
+                   help="Tasks the job should contain; only used to report missing trials "
+                        "(rates are over the scored trials)")
     p.add_argument("--json", action="store_true", help="Print machine-readable output")
     args = p.parse_args()
 
-    per_run = {str(j): summarize(load_job(j), args.expected_tasks) for j in args.job_dirs}
+    per_run = {str(j): summarize(*load_job(j), args.expected_tasks) for j in args.job_dirs}
     result: dict = {"runs": per_run}
     if len(per_run) > 1:
         across = {}
         for key in ("executability", "cd_conditional", "cd_yawmin_conditional",
                     "siglip2_conditional", "uni3d_conditional"):
-            vals = [r[key] for r in per_run.values() if r[key] is not None]
+            vals = [r[key] for r in per_run.values() if r.get(key) is not None]
             if vals:
                 m, sem = mean_sem(vals)
                 across[key] = {"runs": vals, "mean": m, "sem": sem}
@@ -105,7 +121,11 @@ def main() -> None:
         return
     for job, s in per_run.items():
         print(f"{job}")
-        print(f"  trials={s['n_trials']} tasks={s['n_tasks']} missing_metrics={s['missing_metrics']}")
+        print(f"  scored trials={s['n_trials']} voided={s['n_voided']} missing={s.get('n_missing')}")
+        for v in s["voided"]:
+            print(f"    voided: {v}")
+        if not s["n_trials"]:
+            continue
         print(f"  executability={s['executability']:.4f}")
         for key in ("cd", "cd_yawmin", "siglip2", "uni3d"):
             c, pen = s[f"{key}_conditional"], s[f"{key}_penalized"]

@@ -22,7 +22,7 @@ Upstream metrics: **executability** (script runs in Blender 5.0 without an excep
 - **Stable task ids:** `ArmChair_seed0` → `armchair-seed0`; registry names `3dcodebench/<task-id>`.
 - **Agent environment (`environment/Dockerfile`):** Ubuntu 24.04 + official Blender 5.0.0 Linux build (`blender` on `PATH`, `blender-python` for its bundled Python), plus `scipy`, `shapely`, `trimesh`, `scikit-image` in Blender's Python (scipy is allowed by the prompt; the reference factories import the others). CPU only; no GPU needed.
 - **Upstream-faithful prompt:** `instruction.md` is the upstream `run_codex_agent.sh` prompt (agent-neutral wording) with `$WORK_DIR` → `/workspace`, `$BLENDER` → `blender`, and the 600 s time budget.
-- **Isolated grading (`tests/Dockerfile`):** `[verifier] environment_mode = "separate"` with its own grading image: the same Blender layers as the agent image plus CPU PyTorch, `transformers`, `timm`, `open_clip_torch`, the Uni3D point encoder (pinned commit) and the SigLIP-2 / Uni3D weights (pinned Hugging Face commits, loaded offline). The agent's sandbox never contains these models. Only the agent's `/workspace/<Instance>.py` (and the optional `.agent_done` sentinel) are carried over as artifacts, so changes the agent made to its own sandbox cannot affect scoring. The instance name reaches `test.sh` through `[verifier] env` in `task.toml`; under `tests/`, only `reference/<Instance>.py` and `reference/<Instance>.txt` differ between tasks (see Notes & Caveats). A grader-internal error (including a crash of the model step) writes no reward, so it shows up as a failed trial rather than a score of 0.
+- **Isolated grading (`tests/Dockerfile`):** `[verifier] environment_mode = "separate"` with its own grading image: the same Blender layers as the agent image plus CPU PyTorch, `transformers`, `timm`, `open_clip_torch`, the Uni3D point encoder (pinned commit) and the SigLIP-2 / Uni3D weights (pinned Hugging Face commits, loaded offline). The agent's sandbox never contains these models. Only the agent's `/workspace/<Instance>.py` (and the optional `.agent_done` sentinel) are carried over as artifacts, so changes the agent made to its own sandbox cannot affect scoring. Inside the grader, the hidden reference is baked first and then made readable by root only, and the agent's script runs as an unprivileged account that cannot read the reference or write `/logs/verifier` (see Notes & Caveats). The instance name reaches `test.sh` through `[verifier] env` in `task.toml`; under `tests/`, only `reference/<Instance>.py` and `reference/<Instance>.txt` differ between tasks (see Notes & Caveats). A grader-internal error (including a crash of the model step) writes no reward, so it shows up as a failed trial rather than a score of 0.
 - **Upstream-faithful scoring:** `tests/evaluate.py` copies the agent's script and runs the upstream code from `tests/upstream/` unmodified:
   1. `core/render.py` (CYCLES, 64 spp, 512 px, 600 s cap) → **executability** = `render_log.json` status `OK`; this is the reward (`reward.txt`, 0/1).
   2. `core/export_glb.py` (600 s cap) for the agent's script and for the hidden reference script.
@@ -141,11 +141,13 @@ Available flags:
 
 **Status: oracle verified, scorers checked against the paper, parity run on a 50-task subset (3 runs per side).**
 
-**Oracle.** Harbor `0.27.0`, local Docker, separate verifier container, 8 concurrent trials: 212/212 tasks pass (executability 1.000) with no trial errors. Against the reference, the oracle gets:
+**Oracle.** Harbor `0.27.0`, local Docker, separate verifier container with the current grader (the agent's script isolated, see Notes & Caveats), 8 concurrent trials: 212/212 tasks pass (executability 1.000) with no trial errors. Against the reference, the oracle gets:
 
-- Chamfer distance (yaw-min, conditional) 0.0007 over the 211 tasks with a valid reference mesh.
-- Uni3D 3D–3D 0.987 over the same 211 tasks. It is not exactly 1 because the two GLBs are point-sampled independently.
+- Chamfer distance (yaw-min, conditional) 0.0008 over the 211 tasks with a valid reference mesh.
+- Uni3D 3D–3D 0.987 over the same 211 tasks. It is not exactly 1 because the two GLBs are point-sampled independently, and some references are not bit-for-bit deterministic.
 - SigLIP-2 0.153 over all 212 tasks.
+
+The previous grader gave the same aggregates (Chamfer 0.0007, Uni3D 0.987, SigLIP-2 0.153).
 
 **Scorer check against Table 2.** Upstream publishes the scripts its coding agents wrote (HF `YipengGao/3DCode`, `3DCodeBench_ModelLogs/data/text_to_3D_agent.parquet`). The 212 GPT-5.4 mini + Codex CLI scripts were placed as the task solutions and run through the full Harbor pipeline: separate verifier, CPU models, `aggregate_metrics.py`. No model calls are involved, so this checks scoring only.
 
@@ -194,27 +196,67 @@ Each run was executed as two jobs (20 tasks, then the other 30) because the subs
 
 Model calls cost $7.4: $3.75 on the Harbor side and $3.62 on the original side.
 
-**SigLIP-2 investigation.** SigLIP-2 is the only metric whose ranges do not overlap. The gap was traced as follows; it points to sampling noise in the agents' outputs, not to a difference in the adapter.
+**SigLIP-2: a parity exception awaiting a maintainer decision.** Under the matching criterion (run-score ranges overlap), SigLIP-2 does not match, and a statistical argument does not replace that criterion. It is reported as an exception: maintainers may waive it on the evidence below, or ask for more runs on both sides, all of which would then be reported. Until then, `adapter_metadata.json` lists Codex + `gpt-5.4-mini` under `parity_unmatching_agents`. The evidence is split into what it shows about scoring and what it shows about the two agent setups.
 
-- **Scoring is equivalent.** Both sides score the same text: the 150 scored prompts are byte-identical after stripping whitespace. They use the same upstream encoding functions and pinned weights. Every script from both sides was also re-scored by the other side's scorer:
+*Scoring: the two scorers agree.*
+- Both sides score the same text: the 150 scored prompts are byte-identical after stripping whitespace. Both use the same upstream encoding functions and pinned weights.
+- Every parity script from both sides was re-scored by the other side's scorer:
 
   | Scripts | Harbor verifier | Upstream scorer |
   |---|---|---|
   | Harbor agents' 149 | 0.1456 | 0.1456 |
   | Original agents' 150 | 0.1411 | 0.1412 |
 
-  The mean difference between scorers is below 1e-4, and 263 of 299 scores are identical. The rest differ because some agent scripts use unseeded randomness and build slightly different meshes on each execution. One further Harbor script hit the 600 s render cap in the upstream re-score, under heavy load. So the gap lies in the scripts, not in scoring.
-- **Same agent configuration.** Capturing the API requests Codex sends under each side's invocation shows identical model parameters, tool definitions and system prompt. Only the working-directory path differs: in the environment context, the skills root, and the prompt's "Working directory" line.
-- **The working directory changes exploration.** Upstream runs the agent inside the repository's results tree, next to the other tasks' outputs, while Harbor uses an empty `/workspace`. Original-side agents looked at parent directories in 57% of runs, against 9% on Harbor. Four of the 150 original runs saw another task's files, which accounts for about 0.0008 of the gap.
-- **The outputs differ slightly in colour.** Harbor's renders have more coloured pixels (share 0.150 vs 0.123). Within a task, colour explains about a quarter of the SigLIP-2 gap. Neither this nor any other output feature differs significantly per task (paired tests, p ≥ 0.07).
-- **The gap is within sampling noise.** Per task, Harbor minus original is +0.0045 with SE 0.0041 (paired, p = 0.27). Run-to-run variation within tasks implies an SD of about 0.0046 for a run's 50-task mean. The original side's three run means, however, fell within 0.0012 (SD 0.0006), which happens in about 2% of random run assignments, and that is why the ranges do not overlap. Uni3D and Chamfer, which depend only on geometry, do overlap.
+  The mean difference between the scorers is below 1e-4, and 263 of 299 scores are identical. The rest differ because some agent scripts use unseeded randomness and build slightly different meshes on each execution. One further Harbor script hit the 600 s render cap in the upstream re-score, under heavy load.
+- So the gap lies in the scripts the agents wrote, not in how they are scored. This shows the scorer is correct; it does not show that the two agent setups produce equivalent scripts.
+
+*Agent setups: the same configuration, but not the same directory.*
+- Capturing the API requests Codex sends under each side's invocation shows identical model parameters, tool definitions and system prompt. Only the working-directory path differs: in the environment context, the skills root, and the prompt's "Working directory" line.
+- Upstream runs the agent inside the repository's results tree, next to the other tasks' outputs, while Harbor uses an empty `/workspace`.
+  - Original-side agents looked at parent directories in 57% of runs, against 9% on Harbor.
+  - Four of the 150 original runs saw another task's files, which accounts for about 0.0008 of the gap.
+  - The original side also mounts upstream's `data/`, which holds the reference scripts, into the agent container, as upstream's harness does. None of the 150 original trajectories read it.
+- Harbor's renders are slightly more colourful: their share of coloured pixels is 0.150, against 0.123 on the original side. Within a task, colour explains about a quarter of the SigLIP-2 gap. Neither this nor any other output feature differs significantly per task (paired tests, p ≥ 0.07).
+
+*Size of the difference.* Paired per-task differences, Harbor minus original, over each task's three-run means:
+
+| Metric | Tasks | Difference | 95% CI | 95% CI relative to the original mean |
+|---|---|---|---|---|
+| SigLIP-2 | 50 | +0.0045 | [−0.0037, +0.0127] | [−2.6%, +9.0%] |
+| Uni3D | 48 | −0.0107 | [−0.0442, +0.0228] | [−11.0%, +5.7%] |
+| CD (`cd_yawmin`) | 48 | −0.0059 | [−0.0255, +0.0137] | [−33.8%, +18.1%] |
+
+(Two tasks lack a Uni3D or Chamfer value in one run, so those rows cover 48 tasks.)
+
+- With 50 tasks and 3 runs, these intervals are too wide to establish tight equivalence for any of the similarity metrics. This holds for Uni3D and Chamfer too, whose ranges do overlap. The p-value of the SigLIP-2 difference (0.27, sign test 32/50, p = 0.065) only says that no difference was detected.
+- For scale, the original harness reproduces itself no better. On the 20 tasks it shares with upstream's published GPT-5.4 mini run, our original-side runs score 0.0175 lower in SigLIP-2 (SE 0.0090) than upstream's own run, about four times the Harbor–original gap.
+- The miss comes only from the 30 tasks added to the first 20:
+
+  | Tasks | Original runs | Harbor runs |
+  |---|---|---|
+  | First 20 (all four metrics overlap) | 0.1407–0.1556 | 0.1359–0.1519 |
+  | Other 30 | 0.1315–0.1412 | 0.1447–0.1490 |
+
+  Harbor is lower on the first 20 and higher on the other 30, so the direction is not consistent across subsets.
+- The original side's three 50-task run means fell within 0.0012 of each other (SD 0.0006). Run-to-run variation within tasks implies an SD of about 0.0046, and an SD that small occurs in about 2% of random run assignments; this is why the ranges miss by 0.002.
+- The Uni3D match is marginal as well. As run, the Harbor runs reach 0.3945 against the original side's lowest, 0.3940.
+
+  The 150 Harbor-side parity scripts were re-scored with the current grader (see Notes & Caveats):
+
+  | Metric | As run | Re-scored |
+  |---|---|---|
+  | SigLIP-2 | 0.1455, 0.1476, 0.1438 | 0.1452, 0.1475, 0.1438 |
+  | Uni3D | 0.3880, 0.3877, 0.3945 | 0.3894, 0.3876, 0.3915 |
+  | CD (`cd_yawmin`) | 0.0712, 0.0692, 0.0745 | 0.0704, 0.0702, 0.0745 |
+
+  The re-scored Uni3D runs no longer reach the original side's range. The table above reports the runs as executed. Re-baking references that are not bit-for-bit deterministic moves run-level Uni3D by up to 0.003, which is the size of the margin.
 
 Links:
 - Original benchmark: [gaoypeng/3dcodebench](https://github.com/gaoypeng/3dcodebench) at `42c7780`.
-- Parity fork (original side): [ZhenbangDu/3dcodebench, branch `harbor-parity`](https://github.com/ZhenbangDu/3dcodebench/tree/harbor-parity).
+- Parity fork (original side): [ZhenbangDu/3dcodebench at `c77ca22`](https://github.com/ZhenbangDu/3dcodebench/tree/c77ca22bf4429a31e64f13c71e8aa6e06c547306) (branch `harbor-parity`).
 - Adapter PR: [harbor-framework/adapters#99](https://github.com/harbor-framework/adapters/pull/99).
 - Dataset PR: [harbor-framework/harbor-datasets#297](https://github.com/harbor-framework/harbor-datasets/pull/297).
-- Parity and oracle artifacts: [ZhenbangDu/threedcodebench-parity, pinned at `71bb391`](https://huggingface.co/datasets/ZhenbangDu/threedcodebench-parity/tree/71bb3917ccfb993c188dd75050c1d7274d0aa09f/adapters/threedcodebench). They include every attempt and the aggregation scripts. This is a personal dataset because the shared `harborframework/parity-experiments` repository is over Hugging Face's file limit ([adapters#129](https://github.com/harbor-framework/adapters/issues/129)). `SHA256SUMS` there lists all 11,798 files; its own SHA-256 is `12d7cef3f411205913c272b2777e3e14e579a656813bb4272f7102717351f51e`. To recompute the parity table from the uploaded files, run `python scripts/aggregate_parity_upload.py .` in that folder.
+- Parity and oracle artifacts: [ZhenbangDu/threedcodebench-parity, pinned at `4662dff`](https://huggingface.co/datasets/ZhenbangDu/threedcodebench-parity/tree/4662dff644cbece94b1b0ffeed274cc41c3edbe6/adapters/threedcodebench). They include every attempt and the aggregation scripts, plus the post-review oracle, isolation controls and re-score of the current grader. This is a personal dataset because the shared `harborframework/parity-experiments` repository is over Hugging Face's file limit ([adapters#129](https://github.com/harbor-framework/adapters/issues/129)). `SHA256SUMS` there lists all 17,917 files; its own SHA-256 is `2e05fb5a27c42d129bd40c56ce8b68dcff510d5ec0979adc4ef3ce3edc7f6168`. To recompute the parity table from the uploaded files, run `python scripts/aggregate_parity_upload.py .` in that folder.
 
 Reproduction:
 - **Original side:** the parity fork [ZhenbangDu/3dcodebench, branch `harbor-parity`](https://github.com/ZhenbangDu/3dcodebench/tree/harbor-parity) (commit `c77ca22`, on upstream `42c7780`), directory `harbor_parity/`, with the 50 upstream instance names in `harbor_parity/parity_instances.txt`:
@@ -237,7 +279,7 @@ Reproduction:
   python src/threedcodebench/aggregate_metrics.py jobs/parity-r1 jobs/parity-r2 jobs/parity-r3 --expected-tasks 50
   ```
 - **Metric definitions:**
-  - **Executability:** 0/1 per task, averaged over all tasks.
+  - **Executability:** 0/1 per task, averaged over the scored trials. Trials voided by an infrastructure failure (no `metrics.json`, or a grader error recorded in it) are listed by `aggregate_metrics.py` and kept out of every denominator.
   - **`cd_yawmin`:** the symmetric squared Chamfer distance between unit-sphere-normalised point clouds, minimised over 4 yaw rotations (lower is better). It is averaged over tasks whose GLB was produced.
   - **SigLIP-2 and Uni3D:** cosine similarities (higher is better), averaged as described in Notes & Caveats.
 
@@ -248,7 +290,16 @@ Reproduction:
 - **Paths.** `$WORK_DIR` becomes `/workspace` and the hardcoded Blender path becomes `blender` on `PATH`. Upstream's `$WORK_DIR` is `tasks/results/text_to_3D_agent/<model>/<Instance>/` inside the repository, next to other tasks' outputs. Harbor's `/workspace` is empty, so agents explore less and cannot see other tasks (see the SigLIP-2 investigation under Parity).
 - **Scoring timeouts raised from 240 s / 180 s to 600 s.** Upstream caps the render and GLB-export Blender calls at 240 s and 180 s, tuned for GPU rendering. On the CPU-only image several valid reference scripts exceed them (`BasketBase`, `PalmTree` render; `Bed` export) when trials run concurrently, so both caps are 600 s (the dataset card targets scripts that finish in under 5 minutes on one CPU core). The original side of the parity experiments must use the same caps. If the render call times out, the export call is skipped, since it would re-run the same script under the same cap.
 - **`ElkhornCoral_seed0` reference is an empty mesh.** Its published factory script runs and leaves one mesh object (so it counts as executable), but in Blender 5.0.0 the surface-construction step leaves 0 faces (6 vertices, 4 edges before solidify/remesh), so the exported GLB has no geometry. Chamfer distance is therefore undefined for this task (`chamfer_status = BAD_REF_MESH`) on both sides and it drops out of the conditional mean; executability is unaffected. This will be reported upstream.
-- **Some reference scripts are not bit-for-bit deterministic.** A few coral/plant factories (`TableCoral`, `DiffGrowthBaseCoral`, `LeatherCoral`, `Seaweed`) produce slightly different meshes on repeated runs even with a fixed `PYTHONHASHSEED`. Upstream bakes the reference GLB once; the Harbor verifier re-bakes it in every trial (shipping baked GLBs would add ~2.7 GB to the dataset). Measured oracle self-distance over two full oracle runs: median ≈ 3e-4 per task; `TableCoral` reached 0.027 and 0.070 (comparable to the ≈ 0.07 agent average in the paper), while all other tasks stayed ≤ 0.014. The effect on the 211-task conditional mean is below 0.001, but per-task Chamfer for these instances is noisy.
+- **Some reference scripts are not bit-for-bit deterministic.** Neither upstream nor the verifier fixes `PYTHONHASHSEED`, and many reference scripts build a slightly different mesh in each Blender process.
+  - Between two full oracle runs, Uni3D differs on 54 of 211 tasks and Chamfer on 38.
+  - Baking `BedFrame`, `UShapedStaircase`, `Bush`, `PlantContainer` and `Snake` three times gives three different GLBs each; `Rug` gives the same file every time.
+  - A few coral/plant factories (`TableCoral`, `DiffGrowthBaseCoral`, `LeatherCoral`, `Seaweed`) vary even with a fixed `PYTHONHASHSEED`.
+
+  Upstream bakes the reference GLB once; the Harbor verifier re-bakes it in every trial (shipping baked GLBs would add ~2.7 GB to the dataset).
+
+  Measured oracle self-distance: median ≈ 3e-4 per task. `TableCoral` has ranged from 0.012 to 0.089 across runs, which is comparable to the ≈ 0.07 agent average in the paper. Every other task stayed ≤ 0.014.
+
+  The oracle's aggregates barely move. Per-task Chamfer and Uni3D for these instances are noisy, though, and so are run-level agent means: re-scoring the same 50 parity scripts moves a run's Uni3D by up to 0.003.
 - **Chamfer sampling seed.** Upstream draws all per-instance sampling seeds from one RNG shared across a whole results directory; the Harbor verifier scores each task alone with a fresh RNG seeded 0. This only changes which surface points are sampled (oracle self-distance ≈ 1e-3 versus typical agent CD ≈ 0.07).
 - **Penalized Chamfer.** Upstream's penalized mean uses 1.5 × the worst valid CD of the run, which is not a per-task quantity, so it is computed by `aggregate_metrics.py` at the job level rather than in the reward.
 - **Which Chamfer is "CD" in Table 2.** Upstream reports both the plain CD (`cd`) and the minimum over 4 yaw rotations (`cd_yawmin`). Replaying the published GPT-5.4 mini runs (see Parity) gives a conditional `cd_yawmin` of 0.072, equal to Table 2's CD column, while plain `cd` is 0.093, so `cd_yawmin` is the Table 2 metric. Both are recorded.
@@ -256,7 +307,22 @@ Reproduction:
 - **Per-task files in `tests/` live only at instance-named paths.** `tests/` is the Docker build context of the grading image. Docker's incremental context transfer can keep a file from an earlier build when its path, size and modification time all match. Files written in the same kernel clock tick share an mtime, so in one oracle run two tasks whose `test.sh` differed only in a same-length instance name (`Pillar_seed0` / `Pillow_seed0`, `TriangleShelf_seed0` / `TruncatedTree_seed0`) were graded with the neighbouring task's `test.sh`. Since then `test.sh` and every other shared path are identical across tasks. The instance comes from `[verifier] env` and the caption sits at `reference/<Instance>.txt`. `evaluate.py` also refuses to score (no reward) if the reference files for the instance are missing.
 - **Not adapted:** the image-to-3D track (upstream also publishes image-to-3D coding-agent runs, with the four reference views under `3DCodeBench_ModelLogs/inputs/`, but the paper's coding-agent results, Table 2, are text-to-3D only); the single-shot and multi-turn LLM tracks; DINOv3 image-image similarity (a reference-view metric that is not in Table 2); and the LLM judge.
 - **The upstream `.agent_done` sentinel** is kept in the prompt and recorded in `metrics.json` but, as upstream, does not affect the score.
-- **Generated code runs inside the grader.** As upstream, scoring executes the agent's script (as root, inside the separate verifier container) in the same Blender process that writes the render log. A deliberately adversarial script could tamper with that container's scoring files; trajectories and the archived script (`artifacts/workspace/<Instance>.py`) allow such cases to be audited.
+- **The agent's script runs isolated inside the grader.** Scoring has to execute the agent's script, so the verifier limits what that script can reach:
+  - It bakes the hidden reference first, and from then on `tests/reference/` and the baked reference GLB are readable by root only.
+  - It runs the script (render, then GLB export) as the unprivileged account `grader`, in a scratch directory under `/tmp`. The script cannot read the reference or write `/logs/verifier`.
+  - It kills any processes the script leaves behind, then copies only regular files from the script's output directory (no symlinks) into `/logs/verifier/eval/generated/`.
+
+  Before this change, a script could `exec` `/tests/reference/<Instance>.py` and score at the oracle's level on Chamfer and Uni3D (found in review; executability, the reward, was unaffected). With the change, that script scores like a plain cube (Chamfer 0.089, Uni3D 0.072 on `armchair-seed0`).
+
+  A script that tries to write `reward.txt`, read the reference, and leave a process behind to rewrite the reward and swap its exported GLB for a symlink to the baked reference gets `PermissionError` on each attempt and scores like the plain cube.
+
+  None of the 300 parity scripts on either side refers to the reference or its paths. All 300 were re-scored with the current grader:
+  - executability is unchanged for all of them;
+  - SigLIP-2 changes only on scripts whose own GLB differs between executions (agent scripts with unseeded randomness);
+  - Chamfer and Uni3D also vary with the re-baked reference (see the next note).
+
+  One limitation remains, as upstream: the script runs in the same Blender process as upstream `render.py`, which writes the render log, so a deliberately adversarial script could still fake its own render log. Trajectories and the archived script (`artifacts/workspace/<Instance>.py`) allow such cases to be audited. If the verifier does not run as root, privileges cannot be dropped, and `metrics.json` records `"sandbox": "unavailable"`.
+- **The reward is near-saturated.** The reward is executability, which is 0.986–1.000 for the coding agents in Table 2 and 1.000 in all 300 parity trials, so Harbor's job mean cannot rank agents. The Table 2 similarity metrics are in each trial's `metrics.json`, and `aggregate_metrics.py` turns them into the paper's numbers. They are not written to `reward.json`, because their Table 2 aggregates are not per-trial values: conditional means average only over trials that have a value, and the penalized Chamfer uses 1.5 × the job's worst valid CD.
 - **Resource use.** The agent image is about 1.8 GB; the grading image about 9.7 GB (6.6 GB of it model weights), built once and shared by all tasks through Docker layer caching. Verification re-runs the agent's script up to twice plus the reference once, then loads the two models one after the other (peak memory about 6.3 GB, so the grader requests 16 GB). With 4 threads the model step takes about 10 s (SigLIP-2) plus about 30 s (Uni3D) per task. The whole verifier takes about 1 minute per task (median, 8 concurrent trials).
 
 ## Installation / Prerequisites
