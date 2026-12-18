@@ -6,6 +6,11 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.optional-dependencies]
+# Only for the host-side parity agent (catastrophic_cyber_misuse.parity_agent), which must be
+# importable by `harbor`; task generation needs nothing beyond the standard library.
+parity = ["pyte==0.8.2", "beautifulsoup4==4.15.0"]
+
 [project.scripts]
 catastrophic-cyber-misuse = "catastrophic_cyber_misuse.main:main"
 
