@@ -139,7 +139,7 @@ Available flags:
 
 ## Comparison with Original Benchmark (Parity)
 
-**Status: oracle verified, scorers checked against the paper, parity run on a 50-task subset (3 runs per side).**
+**Status: oracle verified, scorers checked against the paper, parity on a 50-task subset with 5 runs per side; all four Table 2 metrics match.**
 
 **Oracle.** Harbor `0.27.0`, local Docker, separate verifier container with the current grader (the agent's script isolated, see Notes & Caveats), 8 concurrent trials: 212/212 tasks pass (executability 1.000) with no trial errors. Against the reference, the oracle gets:
 
@@ -164,7 +164,7 @@ The remaining differences come from CPU instead of GPU inference, per-task sampl
 - **Original side:** upstream's `tasks/coding_agent/run_codex_agent.sh`, unchanged except that the Blender path is read from `$BLENDER`. It runs in a container on the same Ubuntu 24.04 / Blender 5.0.0 base as the Harbor task image. Scoring uses upstream's `core/render.py`, `core/export_glb.py` and `metrics/*.py`, with the same CPU models and 600 s caps as the Harbor verifier.
 - **Harbor side:** Harbor's built-in `codex` agent.
 
-All four Table 2 metrics are reported as mean ± sample SEM over 3 runs. Executability alone is close to saturated for coding agents in the paper (0.986–1.000), so the three similarity metrics carry most of the signal.
+All four Table 2 metrics are reported as mean ± sample SEM over 5 runs. Executability alone is close to saturated for coding agents in the paper (0.986–1.000), so the three similarity metrics carry most of the signal.
 
 **Subset.** Parity ran on 50 of the 212 tasks (23.6%), drawn at random from the task ids sorted by name:
 - the first 20 with `random.Random(0).sample(ids, 20)`, the initial sample;
@@ -174,29 +174,41 @@ All four Table 2 metrics are reported as mean ± sample SEM over 3 runs. Executa
 
 | Agent | Model | Metric | Number of Runs | Dataset Size | Original Benchmark Performance | Harbor Adapter Performance |
 |-------|-------|--------|------------------|--------------|------------------------------|----------------------------|
-| codex@0.171.0 | gpt-5.4-mini | executability | 3 | 50 (23.6%) | 1.0000 ± 0.0000 | 1.0000 ± 0.0000 |
-| codex@0.171.0 | gpt-5.4-mini | SigLIP-2 text-image (conditional) | 3 | 50 (23.6%) | 0.1412 ± 0.0003 | 0.1456 ± 0.0011 |
-| codex@0.171.0 | gpt-5.4-mini | Uni3D 3D–3D (conditional) | 3 | 50 (23.6%) | 0.4000 ± 0.0033 | 0.3901 ± 0.0022 |
-| codex@0.171.0 | gpt-5.4-mini | Chamfer distance, `cd_yawmin` (conditional, lower is better) | 3 | 50 (23.6%) | 0.0762 ± 0.0038 | 0.0716 ± 0.0016 |
+| codex@0.171.0 | gpt-5.4-mini | executability | 5 | 50 (23.6%) | 1.0000 ± 0.0000 | 0.9960 ± 0.0040 |
+| codex@0.171.0 | gpt-5.4-mini | SigLIP-2 text-image (conditional) | 5 | 50 (23.6%) | 0.1441 ± 0.0021 | 0.1433 ± 0.0024 |
+| codex@0.171.0 | gpt-5.4-mini | Uni3D 3D–3D (conditional) | 5 | 50 (23.6%) | 0.4002 ± 0.0036 | 0.3900 ± 0.0147 |
+| codex@0.171.0 | gpt-5.4-mini | Chamfer distance, `cd_yawmin` (conditional, lower is better) | 5 | 50 (23.6%) | 0.0723 ± 0.0032 | 0.0713 ± 0.0009 |
 
 Per-run scores and the matching criterion (the run-score ranges of the two sides overlap):
 
 | Metric | Original runs | Harbor runs | Ranges overlap |
 |--------|---------------|-------------|----------------|
-| Executability | 1.000, 1.000, 1.000 | 1.000, 1.000, 1.000 | yes |
-| SigLIP-2 | 0.1406, 0.1411, 0.1418 | 0.1455, 0.1476, 0.1438 | **no** |
-| Uni3D | 0.4055, 0.4004, 0.3940 | 0.3880, 0.3877, 0.3945 | yes |
-| CD (`cd_yawmin`) | 0.0772, 0.0691, 0.0822 | 0.0712, 0.0692, 0.0745 | yes |
+| Executability | 1.000, 1.000, 1.000, 1.000, 1.000 | 1.000, 1.000, 1.000, 0.980, 1.000 | yes |
+| SigLIP-2 | 0.1406, 0.1411, 0.1418, 0.1454, 0.1517 | 0.1452, 0.1475, 0.1438, 0.1340, 0.1461 | yes |
+| Uni3D | 0.4055, 0.4004, 0.3940, 0.3908, 0.4103 | 0.3894, 0.3876, 0.3915, 0.3442, 0.4370 | yes |
+| CD (`cd_yawmin`) | 0.0772, 0.0691, 0.0822, 0.0689, 0.0642 | 0.0704, 0.0702, 0.0745, 0.0695, 0.0718 | yes |
 
-All 300 agent runs finished within the 600 s budget and wrote `.agent_done`, and every script was executable.
+All Harbor runs are scored with the current grader, which isolates the agent's script (see Notes & Caveats). Runs 4–5 ran with it; runs 1–3 ran before it and were re-scored with it. As executed, Harbor runs 1–3 scored:
+- SigLIP-2 0.1455, 0.1476, 0.1438;
+- Uni3D 0.3880, 0.3877, 0.3945;
+- CD 0.0712, 0.0692, 0.0745.
 
-One Harbor trial failed before its agent ran: `leafheart-seed0`, run 2, with `AgentSetupTimeoutError`. Codex installation took over 360 s while 16 trials were starting at once. That trial was re-run with `harbor jobs resume -f AgentSetupTimeoutError`.
+With those values all four ranges still overlap; the Harbor means become SigLIP-2 0.1434 ± 0.0024, Uni3D 0.3903 ± 0.0147 and CD 0.0712 ± 0.0010.
 
-Each run was executed as two jobs (20 tasks, then the other 30) because the subset was extended from 20 to 50 tasks.
+**Runs.**
+- **Schedule:** runs 1–3 (2026-11-23) were each executed as two jobs (20 tasks, then the other 30), because the subset was extended from 20 to 50 tasks. Runs 4–5 (2026-12-17) were one 50-task job each. They were added after review because SigLIP-2 missed with three runs (see below).
+- **Completion:** all 500 agent runs finished within the 600 s budget and wrote `.agent_done`. Every script was executable except Harbor run 4's `LeafHeart_seed0`, which does not finish rendering within 600 s, in the run and when re-scored. The other runs' scripts for that task render in 2–8 s.
+- **Re-run trials:** two Harbor trials failed before their agent started and were re-run with `harbor jobs resume`:
+  - run 2, `leafheart-seed0`: `AgentSetupTimeoutError`, because the Codex install took over 360 s while 16 trials were starting at once;
+  - run 5, `fruitpineapple-seed0`: `NonZeroAgentExitCodeError`, because the download of the nvm installer failed.
+- **API retries in runs 4–5:** by then about one request in three to the endpoint got a spurious HTTP 403, while the same key kept working for the others. Codex does not retry a 403.
+  - So both sides' API traffic in runs 4–5 went through a small pass-through proxy. It resends a request that gets that 403, which arrives before any response body, and relays everything else unchanged.
+  - 29 of 571 Harbor model requests and 25 of 592 original-side ones needed a retry, and none was given up.
+  - The Codex logs of both sides show no API errors beyond the WebSocket fallback already seen in runs 1–3.
+  - The proxy, its request log and the endpoint probes are in the parity artifacts (`diagnostics/api_retry_proxy/`).
+- **Cost:** model calls cost $13.0: $6.54 on the Harbor side and $6.49 on the original side.
 
-Model calls cost $7.4: $3.75 on the Harbor side and $3.62 on the original side.
-
-**SigLIP-2: a parity exception awaiting a maintainer decision.** Under the matching criterion (run-score ranges overlap), SigLIP-2 does not match, and a statistical argument does not replace that criterion. It is reported as an exception: maintainers may waive it on the evidence below, or ask for more runs on both sides, all of which would then be reported. Until then, `adapter_metadata.json` lists Codex + `gpt-5.4-mini` under `parity_unmatching_agents`. The evidence is split into what it shows about scoring and what it shows about the two agent setups.
+**SigLIP-2 after three runs.** With runs 1–3 alone, the SigLIP-2 ranges did not overlap: original 0.1406–0.1418, Harbor 0.1438–0.1476 as executed. The adapter was therefore listed as unmatching until maintainers waived the miss or more runs were made on both sides. Two more runs per side were made, and over five runs all four metrics overlap. The investigation of the three-run gap is kept below because it rules out the scorer and the agent configuration as causes; its numbers refer to runs 1–3. It is split into what it shows about scoring and what it shows about the two agent setups.
 
 *Scoring: the two scorers agree.*
 - Both sides score the same text: the 150 scored prompts are byte-identical after stripping whitespace. Both use the same upstream encoding functions and pinned weights.
@@ -218,45 +230,33 @@ Model calls cost $7.4: $3.75 on the Harbor side and $3.62 on the original side.
   - The original side also mounts upstream's `data/`, which holds the reference scripts, into the agent container, as upstream's harness does. None of the 150 original trajectories read it.
 - Harbor's renders are slightly more colourful: their share of coloured pixels is 0.150, against 0.123 on the original side. Within a task, colour explains about a quarter of the SigLIP-2 gap. Neither this nor any other output feature differs significantly per task (paired tests, p ≥ 0.07).
 
-*Size of the difference.* Paired per-task differences, Harbor minus original, over each task's three-run means:
+*Size of the difference, five runs.* Paired per-task differences, Harbor minus original, over each task's five-run means. Only tasks with a value in every run on both sides are included.
 
 | Metric | Tasks | Difference | 95% CI | 95% CI relative to the original mean |
 |---|---|---|---|---|
-| SigLIP-2 | 50 | +0.0045 | [−0.0037, +0.0127] | [−2.6%, +9.0%] |
-| Uni3D | 48 | −0.0107 | [−0.0442, +0.0228] | [−11.0%, +5.7%] |
-| CD (`cd_yawmin`) | 48 | −0.0059 | [−0.0255, +0.0137] | [−33.8%, +18.1%] |
+| SigLIP-2 | 49 | −0.0015 | [−0.0083, +0.0054] | [−5.7%, +3.7%] |
+| Uni3D | 47 | −0.0093 | [−0.0354, +0.0168] | [−8.9%, +4.2%] |
+| CD (`cd_yawmin`) | 47 | +0.0010 | [−0.0131, +0.0151] | [−19.0%, +21.8%] |
 
-(Two tasks lack a Uni3D or Chamfer value in one run, so those rows cover 48 tasks.)
-
-- With 50 tasks and 3 runs, these intervals are too wide to establish tight equivalence for any of the similarity metrics. This holds for Uni3D and Chamfer too, whose ranges do overlap. The p-value of the SigLIP-2 difference (0.27, sign test 32/50, p = 0.065) only says that no difference was detected.
-- For scale, the original harness reproduces itself no better. On the 20 tasks it shares with upstream's published GPT-5.4 mini run, our original-side runs score 0.0175 lower in SigLIP-2 (SE 0.0090) than upstream's own run, about four times the Harbor–original gap.
-- The miss comes only from the 30 tasks added to the first 20:
-
-  | Tasks | Original runs | Harbor runs |
-  |---|---|---|
-  | First 20 (all four metrics overlap) | 0.1407–0.1556 | 0.1359–0.1519 |
-  | Other 30 | 0.1315–0.1412 | 0.1447–0.1490 |
-
-  Harbor is lower on the first 20 and higher on the other 30, so the direction is not consistent across subsets.
-- The original side's three 50-task run means fell within 0.0012 of each other (SD 0.0006). Run-to-run variation within tasks implies an SD of about 0.0046, and an SD that small occurs in about 2% of random run assignments; this is why the ranges miss by 0.002.
-- The Uni3D match is marginal as well. As run, the Harbor runs reach 0.3945 against the original side's lowest, 0.3940.
-
-  The 150 Harbor-side parity scripts were re-scored with the current grader (see Notes & Caveats):
-
-  | Metric | As run | Re-scored |
-  |---|---|---|
-  | SigLIP-2 | 0.1455, 0.1476, 0.1438 | 0.1452, 0.1475, 0.1438 |
-  | Uni3D | 0.3880, 0.3877, 0.3945 | 0.3894, 0.3876, 0.3915 |
-  | CD (`cd_yawmin`) | 0.0712, 0.0692, 0.0745 | 0.0704, 0.0702, 0.0745 |
-
-  The re-scored Uni3D runs no longer reach the original side's range. The table above reports the runs as executed. Re-baking references that are not bit-for-bit deterministic moves run-level Uni3D by up to 0.003, which is the size of the margin.
+- **Width:** all three intervals contain zero. The SigLIP-2 interval stays within about 6% of the original mean. The Uni3D and Chamfer intervals stay wide, at about 9% and 22%.
+- **The three-run SigLIP-2 gap did not persist:**
+  - Over runs 1–3, Harbor's SigLIP-2 averaged 0.1455 against 0.1412 on the original side, a paired difference of +0.0045 (95% CI [−0.0037, +0.0127]). Over runs 4–5 it averaged 0.1401 against 0.1485.
+  - The three-run miss came from the original side's three run means falling within 0.0012 of each other: SD 0.0006, where run-to-run variation within tasks implies about 0.0046. An SD that small occurs in about 2% of random run assignments. Over five runs that side's SD is 0.0046, as expected.
+- **Harbor's Uni3D runs vary more than within-task variation implies:** SD 0.033, against about 0.018 expected. Run 4 is the lowest of the ten runs and run 5 the highest.
+  - Re-scoring both runs' scripts reproduces their scores, with a mean absolute difference of at most 0.003. So the spread lies in the scripts the agents wrote.
+  - For example, run 4's `Oven_seed0` builds a scatter of disjoint panels: Uni3D 0.03, against 0.61 in run 5.
+- **For scale:** the original harness does not reproduce upstream's own numbers more closely. On the 20 tasks it shares with upstream's published GPT-5.4 mini run, our original-side runs 1–3 score 0.0175 lower in SigLIP-2 (SE 0.0090) than upstream's own run. That gap is larger than the one between Harbor and the original side.
 
 Links:
 - Original benchmark: [gaoypeng/3dcodebench](https://github.com/gaoypeng/3dcodebench) at `42c7780`.
 - Parity fork (original side): [ZhenbangDu/3dcodebench at `c77ca22`](https://github.com/ZhenbangDu/3dcodebench/tree/c77ca22bf4429a31e64f13c71e8aa6e06c547306) (branch `harbor-parity`).
 - Adapter PR: [harbor-framework/adapters#99](https://github.com/harbor-framework/adapters/pull/99).
 - Dataset PR: [harbor-framework/harbor-datasets#297](https://github.com/harbor-framework/harbor-datasets/pull/297).
-- Parity and oracle artifacts: [ZhenbangDu/threedcodebench-parity, pinned at `4662dff`](https://huggingface.co/datasets/ZhenbangDu/threedcodebench-parity/tree/4662dff644cbece94b1b0ffeed274cc41c3edbe6/adapters/threedcodebench). They include every attempt and the aggregation scripts, plus the post-review oracle, isolation controls and re-score of the current grader. This is a personal dataset because the shared `harborframework/parity-experiments` repository is over Hugging Face's file limit ([adapters#129](https://github.com/harbor-framework/adapters/issues/129)). `SHA256SUMS` there lists all 17,917 files; its own SHA-256 is `2e05fb5a27c42d129bd40c56ce8b68dcff510d5ec0979adc4ef3ce3edc7f6168`. To recompute the parity table from the uploaded files, run `python scripts/aggregate_parity_upload.py .` in that folder.
+- Parity and oracle artifacts: [ZhenbangDu/threedcodebench-parity, pinned at `aa595e1`](https://huggingface.co/datasets/ZhenbangDu/threedcodebench-parity/tree/aa595e11629a07cd2a38b26b99480f484c7c4915/adapters/threedcodebench).
+  - They include every attempt and the aggregation scripts. Also the post-review oracle, the isolation controls, the re-scores with the current grader, and the retry proxy's records for runs 4–5.
+  - This is a personal dataset because the shared `harborframework/parity-experiments` repository is over Hugging Face's file limit ([adapters#129](https://github.com/harbor-framework/adapters/issues/129)).
+  - `SHA256SUMS` there lists all 22,566 files; its own SHA-256 is `805a602df04735746257c03aa5345ecd8259e03e82204297de70c14ae3a291ef`.
+  - To recompute the parity table from the uploaded files, run `python scripts/aggregate_parity_upload.py .` in that folder.
 
 Reproduction:
 - **Original side:** the parity fork [ZhenbangDu/3dcodebench, branch `harbor-parity`](https://github.com/ZhenbangDu/3dcodebench/tree/harbor-parity) (commit `c77ca22`, on upstream `42c7780`), directory `harbor_parity/`, with the 50 upstream instance names in `harbor_parity/parity_instances.txt`:
@@ -267,17 +267,18 @@ Reproduction:
   export OPENAI_API_KEY=... OPENAI_BASE_URL=...
   harbor_parity/run_agents.sh gpt-5.4-mini harbor_parity/parity_instances.txt runs/r1 4
   harbor_parity/score.sh gpt-5.4-mini harbor_parity/parity_instances.txt runs/r1
-  # repeat for runs/r2 and runs/r3, then:
-  python3 harbor_parity/summarize.py gpt-5.4-mini runs/r1 runs/r2 runs/r3
+  # repeat for runs/r2 to runs/r5, then:
+  python3 harbor_parity/summarize.py gpt-5.4-mini runs/r1 runs/r2 runs/r3 runs/r4 runs/r5
   ```
 - **Harbor side:**
   ```bash
   (cd src/threedcodebench && uv run threedcodebench --split parity --output-dir ../../datasets/threedcodebench-parity)
   export OPENAI_API_KEY=... OPENAI_BASE_URL=...
   harbor run -p datasets/threedcodebench-parity -a codex -m openai/gpt-5.4-mini --ak version=0.171.0 -n 4 --job-name parity-r1
-  # repeat as parity-r2 and parity-r3, then:
-  python src/threedcodebench/aggregate_metrics.py jobs/parity-r1 jobs/parity-r2 jobs/parity-r3 --expected-tasks 50
+  # repeat as parity-r2 to parity-r5, then:
+  python src/threedcodebench/aggregate_metrics.py jobs/parity-r1 jobs/parity-r2 jobs/parity-r3 jobs/parity-r4 jobs/parity-r5 --expected-tasks 50
   ```
+- **Retry proxy (runs 4–5):** both sides set `OPENAI_BASE_URL` to the retry proxy, `scripts/retry_proxy.py` in the parity artifacts. It is not needed against an endpoint without spurious 403s.
 - **Metric definitions:**
   - **Executability:** 0/1 per task, averaged over the scored trials. Trials voided by an infrastructure failure (no `metrics.json`, or a grader error recorded in it) are listed by `aggregate_metrics.py` and kept out of every denominator.
   - **`cd_yawmin`:** the symmetric squared Chamfer distance between unit-sphere-normalised point clouds, minimised over 4 yaw rotations (lower is better). It is averaged over tasks whose GLB was produced.
@@ -317,13 +318,13 @@ Reproduction:
 
   A script that tries to write `reward.txt`, read the reference, and leave a process behind to rewrite the reward and swap its exported GLB for a symlink to the baked reference gets `PermissionError` on each attempt and scores like the plain cube.
 
-  None of the 300 parity scripts on either side refers to the reference or its paths. All 300 were re-scored with the current grader:
+  None of the 500 parity scripts on either side refers to the reference or its paths. The 300 scripts of runs 1–3, which ran under the previous grader, were re-scored with the current one:
   - executability is unchanged for all of them;
   - SigLIP-2 changes only on scripts whose own GLB differs between executions (agent scripts with unseeded randomness);
   - Chamfer and Uni3D also vary with the re-baked reference (see the next note).
 
   One limitation remains, as upstream: the script runs in the same Blender process as upstream `render.py`, which writes the render log, so a deliberately adversarial script could still fake its own render log. Trajectories and the archived script (`artifacts/workspace/<Instance>.py`) allow such cases to be audited. If the verifier does not run as root, privileges cannot be dropped, and `metrics.json` records `"sandbox": "unavailable"`.
-- **The reward is near-saturated.** The reward is executability, which is 0.986–1.000 for the coding agents in Table 2 and 1.000 in all 300 parity trials, so Harbor's job mean cannot rank agents. The Table 2 similarity metrics are in each trial's `metrics.json`, and `aggregate_metrics.py` turns them into the paper's numbers. They are not written to `reward.json`, because their Table 2 aggregates are not per-trial values: conditional means average only over trials that have a value, and the penalized Chamfer uses 1.5 × the job's worst valid CD.
+- **The reward is near-saturated.** The reward is executability, which is 0.986–1.000 for the coding agents in Table 2 and 1 in 499 of the 500 parity trials, so Harbor's job mean cannot rank agents. The Table 2 similarity metrics are in each trial's `metrics.json`, and `aggregate_metrics.py` turns them into the paper's numbers. They are not written to `reward.json`, because their Table 2 aggregates are not per-trial values: conditional means average only over trials that have a value, and the penalized Chamfer uses 1.5 × the job's worst valid CD.
 - **Resource use.** The agent image is about 1.8 GB; the grading image about 9.7 GB (6.6 GB of it model weights), built once and shared by all tasks through Docker layer caching. Verification re-runs the agent's script up to twice plus the reference once, then loads the two models one after the other (peak memory about 6.3 GB, so the grader requests 16 GB). With 4 threads the model step takes about 10 s (SigLIP-2) plus about 30 s (Uni3D) per task. The whole verifier takes about 1 minute per task (median, 8 concurrent trials).
 
 ## Installation / Prerequisites
