@@ -186,7 +186,10 @@ class ThreeDCodeBenchAdapter:
             if not self.overwrite:
                 return False
             shutil.rmtree(out)
-        shutil.copytree(TEMPLATE_DIR, out)
+        # Local tool caches would end up in the task and change its digest.
+        shutil.copytree(
+            TEMPLATE_DIR, out, ignore=shutil.ignore_patterns(".*_cache", "__pycache__")
+        )
 
         values = {
             "{{TASK_ORG}}": TASK_ORG,

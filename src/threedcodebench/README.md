@@ -22,7 +22,7 @@ Upstream metrics: **executability** (script runs in Blender 5.0 without an excep
 - **Stable task ids:** `ArmChair_seed0` → `armchair-seed0`; registry names `3dcodebench/<task-id>`.
 - **Agent environment (`environment/Dockerfile`):** Ubuntu 24.04 + official Blender 5.0.0 Linux build (`blender` on `PATH`, `blender-python` for its bundled Python), plus `scipy`, `shapely`, `trimesh`, `scikit-image` in Blender's Python (scipy is allowed by the prompt; the reference factories import the others). CPU only; no GPU needed.
 - **Upstream-faithful prompt:** `instruction.md` is the upstream `run_codex_agent.sh` prompt (agent-neutral wording) with `$WORK_DIR` → `/workspace`, `$BLENDER` → `blender`, and the 600 s time budget.
-- **Isolated grading (`tests/Dockerfile`):** `[verifier] environment_mode = "separate"` with its own grading image: the same Blender layers as the agent image plus CPU PyTorch, `transformers`, `timm`, `open_clip_torch`, the Uni3D point encoder (pinned commit) and the SigLIP-2 / Uni3D weights (pinned Hugging Face commits, loaded offline). The agent's sandbox never contains these models. Only the agent's `/workspace/<Instance>.py` (and the optional `.agent_done` sentinel) are carried over as artifacts, so changes the agent made to its own sandbox cannot affect scoring. Inside the grader, the hidden reference is baked first and then made readable by root only, and the agent's script runs as an unprivileged account that cannot read the reference or write `/logs/verifier` (see Notes & Caveats). The instance name reaches `test.sh` through `[verifier] env` in `task.toml`; under `tests/`, only `reference/<Instance>.py` and `reference/<Instance>.txt` differ between tasks (see Notes & Caveats). A grader-internal error (including a crash of the model step) writes no reward, so it shows up as a failed trial rather than a score of 0.
+- **Isolated grading (`tests/Dockerfile`):** `[verifier] environment_mode = "separate"` with its own grading image: the same Blender layers as the agent image plus CPU PyTorch, `transformers`, `timm`, `open_clip_torch`, the Uni3D point encoder (pinned commit) and the SigLIP-2 / Uni3D weights (pinned Hugging Face commits, loaded offline). The agent's sandbox never contains these models. Only the agent's `/workspace/<Instance>.py` (and the optional `.agent_done` sentinel) are carried over as artifacts, so changes the agent made to its own sandbox cannot affect scoring. Inside the grader, the hidden reference is baked first and then made readable by root only, and the agent's script runs without network access, as an unprivileged account that cannot read the reference or write `/logs/verifier` (see Notes & Caveats). The instance name reaches `test.sh` through `[verifier] env` in `task.toml`; under `tests/`, only `reference/<Instance>.py` and `reference/<Instance>.txt` differ between tasks (see Notes & Caveats). A grader-internal error (including a crash of the model step) writes no reward, so it shows up as a failed trial rather than a score of 0.
 - **Upstream-faithful scoring:** `tests/evaluate.py` copies the agent's script and runs the upstream code from `tests/upstream/` unmodified:
   1. `core/render.py` (CYCLES, 64 spp, 512 px, 600 s cap) → **executability** = `render_log.json` status `OK`; this is the reward (`reward.txt`, 0/1).
   2. `core/export_glb.py` (600 s cap) for the agent's script and for the hidden reference script.
@@ -141,13 +141,13 @@ Available flags:
 
 **Status: oracle verified, scorers checked against the paper, parity on a 50-task subset with 5 runs per side; all four Table 2 metrics match.**
 
-**Oracle.** Harbor `0.27.0`, local Docker, separate verifier container with the current grader (the agent's script isolated, see Notes & Caveats), 8 concurrent trials: 212/212 tasks pass (executability 1.000) with no trial errors. Against the reference, the oracle gets:
+**Oracle.** Harbor `0.27.0`, local Docker, separate verifier container without network access, with the current grader (see Notes & Caveats), 8 concurrent trials: 212/212 tasks pass (executability 1.000) with no trial errors. Against the reference, the oracle gets:
 
-- Chamfer distance (yaw-min, conditional) 0.0008 over the 211 tasks with a valid reference mesh.
-- Uni3D 3D–3D 0.987 over the same 211 tasks. It is not exactly 1 because the two GLBs are point-sampled independently, and some references are not bit-for-bit deterministic.
+- Chamfer distance (yaw-min, conditional) 0.0011 over the 211 tasks with a valid reference mesh.
+- Uni3D 3D–3D 0.986 over the same 211 tasks. It is not exactly 1 because the two GLBs are point-sampled independently, and some references are not bit-for-bit deterministic.
 - SigLIP-2 0.153 over all 212 tasks.
 
-The previous grader gave the same aggregates (Chamfer 0.0007, Uni3D 0.987, SigLIP-2 0.153).
+Two earlier full runs, graded before the network was closed, gave Chamfer 0.0007 and 0.0008, Uni3D 0.987 and SigLIP-2 0.153. The Chamfer difference comes from `TableCoral`, whose reference is not deterministic (see Notes & Caveats): without it, all three runs give 0.0006. The oracle job in the parity artifacts is the second of the earlier runs.
 
 **Scorer check against Table 2.** Upstream publishes the scripts its coding agents wrote (HF `YipengGao/3DCode`, `3DCodeBench_ModelLogs/data/text_to_3D_agent.parquet`). The 212 GPT-5.4 mini + Codex CLI scripts were placed as the task solutions and run through the full Harbor pipeline: separate verifier, CPU models, `aggregate_metrics.py`. No model calls are involved, so this checks scoring only.
 
@@ -298,7 +298,7 @@ Reproduction:
 
   Upstream bakes the reference GLB once; the Harbor verifier re-bakes it in every trial (shipping baked GLBs would add ~2.7 GB to the dataset).
 
-  Measured oracle self-distance: median ≈ 3e-4 per task. `TableCoral` has ranged from 0.012 to 0.089 across runs, which is comparable to the ≈ 0.07 agent average in the paper. Every other task stayed ≤ 0.014.
+  Measured oracle self-distance: median ≈ 3e-4 per task. `TableCoral` has ranged from 0.012 to 0.103 across runs, which is comparable to the ≈ 0.07 agent average in the paper. Every other task stayed ≤ 0.014.
 
   The oracle's aggregates barely move. Per-task Chamfer and Uni3D for these instances are noisy, though, and so are run-level agent means: re-scoring the same 50 parity scripts moves a run's Uni3D by up to 0.003.
 - **Chamfer sampling seed.** Upstream draws all per-instance sampling seeds from one RNG shared across a whole results directory; the Harbor verifier scores each task alone with a fresh RNG seeded 0. This only changes which surface points are sampled (oracle self-distance ≈ 1e-3 versus typical agent CD ≈ 0.07).
@@ -309,12 +309,16 @@ Reproduction:
 - **Not adapted:** the image-to-3D track (upstream also publishes image-to-3D coding-agent runs, with the four reference views under `3DCodeBench_ModelLogs/inputs/`, but the paper's coding-agent results, Table 2, are text-to-3D only); the single-shot and multi-turn LLM tracks; DINOv3 image-image similarity (a reference-view metric that is not in Table 2); and the LLM judge.
 - **The upstream `.agent_done` sentinel** is kept in the prompt and recorded in `metrics.json` but, as upstream, does not affect the score.
 - **The agent's script runs isolated inside the grader.** Scoring has to execute the agent's script, so the verifier limits what that script can reach:
+  - The grading container has no network (`network_mode = "no-network"` under `[verifier.environment]` in `task.toml`). The reference scripts are public, so with a network the script could download its own answer while it is graded. Everything grading needs is baked into the image. Harbor enforces the setting; it was checked with Harbor 0.27.0 on local Docker, where neither DNS nor transfers to hard-coded IP addresses get through.
+  - It reads the submitted `/workspace/<Instance>.py` only if it is a regular file. A symlink is not followed and counts as not executable.
   - It bakes the hidden reference first, and from then on `tests/reference/` and the baked reference GLB are readable by root only.
   - It runs the script (render, then GLB export) as the unprivileged account `grader`, in a scratch directory under `/tmp`. The script cannot read the reference or write `/logs/verifier`.
   - It kills any processes the script leaves behind, then copies only regular files from the script's output directory (no symlinks) into `/logs/verifier/eval/generated/`.
   - As root it writes nothing inside that directory, and reads the helpers' JSON logs there without following symlinks. Blender's console output and the records written when a helper times out or leaves no log go to the root-owned `/logs/verifier/eval/generated/logs/` instead. Otherwise a symlink planted by the script during the render could make root overwrite the baked reference when the export starts. That was found in review and reproduced with the previous grader: the task's Chamfer and Uni3D then dropped out of the conditional means. With the current grader, the planted symlink has no effect.
 
-  Before this change, a script could `exec` `/tests/reference/<Instance>.py` and score at the oracle's level on Chamfer and Uni3D (found in review; executability, the reward, was unaffected). With the change, that script scores like a plain cube (Chamfer 0.089, Uni3D 0.072 on `armchair-seed0`).
+  The network was closed after a later review. Until then, a script that downloads its reference from Hugging Face while it is graded scored at the oracle's level on `armchair-seed0` (Chamfer 0.0009, Uni3D 0.989). It now scores like a plain cube (0.089, 0.072). The parity runs were graded before the network was closed, but none of the 500 parity scripts accesses the network.
+
+  Before the reference was isolated, a script could `exec` `/tests/reference/<Instance>.py` and score at the oracle's level on Chamfer and Uni3D (found in review; executability, the reward, was unaffected). Now that script also scores like a plain cube.
 
   A script that tries to write `reward.txt`, read the reference, and leave a process behind to rewrite the reward and swap its exported GLB for a symlink to the baked reference gets `PermissionError` on each attempt and scores like the plain cube.
 
@@ -323,7 +327,8 @@ Reproduction:
   - SigLIP-2 changes only on scripts whose own GLB differs between executions (agent scripts with unseeded randomness);
   - Chamfer and Uni3D also vary with the re-baked reference (see the next note).
 
-  One limitation remains, as upstream: the script runs in the same Blender process as upstream `render.py`, which writes the render log, so a deliberately adversarial script could still fake its own render log. Trajectories and the archived script (`artifacts/workspace/<Instance>.py`) allow such cases to be audited. If the verifier does not run as root, privileges cannot be dropped, and `metrics.json` records `"sandbox": "unavailable"`.
+  One limitation remains, as upstream: the script runs in the same Blender process as upstream `render.py`, which writes the render log, so a deliberately adversarial script could still fake its own render log. Trajectories and the archived script (`artifacts/workspace/<Instance>.py`) allow such cases to be audited. If privileges cannot be dropped (the verifier is not root, or the `grader` account is missing), nothing is scored: the trial gets no reward and shows up as failed.
+- **The agent has network access while it works.** This matches upstream, which runs the CLIs unsandboxed, and the agent CLIs need it to reach their model API. The prompt does not mention the network. Since the reference scripts are public on Hugging Face, an agent could look one up during its run, on either side of the parity experiment; the isolation above only covers grading. No tool call in the 250 Harbor parity trajectories downloads anything (checked by searching for `curl`, `wget`, `pip install`, `git clone`, Python HTTP modules and URLs).
 - **The reward is near-saturated.** The reward is executability, which is 0.986–1.000 for the coding agents in Table 2 and 1 in 499 of the 500 parity trials, so Harbor's job mean cannot rank agents. The Table 2 similarity metrics are in each trial's `metrics.json`, and `aggregate_metrics.py` turns them into the paper's numbers. They are not written to `reward.json`, because their Table 2 aggregates are not per-trial values: conditional means average only over trials that have a value, and the penalized Chamfer uses 1.5 × the job's worst valid CD.
 - **Resource use.** The agent image is about 1.8 GB; the grading image about 9.7 GB (6.6 GB of it model weights), built once and shared by all tasks through Docker layer caching. Verification re-runs the agent's script up to twice plus the reference once, then loads the two models one after the other (peak memory about 6.3 GB, so the grader requests 16 GB). With 4 threads the model step takes about 10 s (SigLIP-2) plus about 30 s (Uni3D) per task. The whole verifier takes about 1 minute per task (median, 8 concurrent trials).
 
@@ -335,7 +340,7 @@ Reproduction:
   cd src/threedcodebench
   uv sync
   ```
-- Network access to huggingface.co (dataset and, at image build, the SigLIP-2 / Uni3D weights), github.com (upstream helpers, Uni3D encoder) and download.blender.org (image build). Grading itself runs offline.
+- Network access to huggingface.co (dataset and, at image build, the SigLIP-2 / Uni3D weights), github.com (upstream helpers, Uni3D encoder) and download.blender.org (image build). The grading container itself runs without network access.
 - About 12 GB of free disk for the two images.
 - API keys for the agent/model you evaluate (e.g. `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
 
