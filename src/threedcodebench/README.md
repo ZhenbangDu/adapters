@@ -280,7 +280,7 @@ Reproduction:
   ```
 - **Retry proxy (runs 4–5):** both sides set `OPENAI_BASE_URL` to the retry proxy, `scripts/retry_proxy.py` in the parity artifacts. It is not needed against an endpoint without spurious 403s.
 - **Metric definitions:**
-  - **Executability:** 0/1 per task, averaged over the scored trials. Trials voided by an infrastructure failure (no `metrics.json`, or a grader error recorded in it) are listed by `aggregate_metrics.py` and kept out of every denominator.
+  - **Executability:** 0/1 per task, averaged over the scored trials. Only trials with a valid final reward count, and a valid 0 does. Trials voided by an infrastructure failure (grading did not finish, a grader error, or a reward Harbor marks invalid) are listed by `aggregate_metrics.py` and kept out of every denominator. The script stops if a job has two scored trials for the same task.
   - **`cd_yawmin`:** the symmetric squared Chamfer distance between unit-sphere-normalised point clouds, minimised over 4 yaw rotations (lower is better). It is averaged over tasks whose GLB was produced.
   - **SigLIP-2 and Uni3D:** cosine similarities (higher is better), averaged as described in Notes & Caveats.
 
