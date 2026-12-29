@@ -252,10 +252,10 @@ Links:
 - Parity fork (original side): [ZhenbangDu/3dcodebench at `c77ca22`](https://github.com/ZhenbangDu/3dcodebench/tree/c77ca22bf4429a31e64f13c71e8aa6e06c547306) (branch `harbor-parity`).
 - Adapter PR: [harbor-framework/adapters#99](https://github.com/harbor-framework/adapters/pull/99).
 - Dataset PR: [harbor-framework/harbor-datasets#297](https://github.com/harbor-framework/harbor-datasets/pull/297).
-- Parity and oracle artifacts: [ZhenbangDu/threedcodebench-parity, pinned at `aa595e1`](https://huggingface.co/datasets/ZhenbangDu/threedcodebench-parity/tree/aa595e11629a07cd2a38b26b99480f484c7c4915/adapters/threedcodebench).
+- Parity and oracle artifacts: [ZhenbangDu/threedcodebench-parity, pinned at `a73ede1`](https://huggingface.co/datasets/ZhenbangDu/threedcodebench-parity/tree/a73ede17db5f673b33264fdf93c7f54af6b19c38/adapters/threedcodebench).
   - They include every attempt and the aggregation scripts. Also the post-review oracle, the isolation controls, the re-scores with the current grader, and the retry proxy's records for runs 4–5.
   - This is a personal dataset because the shared `harborframework/parity-experiments` repository is over Hugging Face's file limit ([adapters#129](https://github.com/harbor-framework/adapters/issues/129)).
-  - `SHA256SUMS` there lists all 22,566 files; its own SHA-256 is `805a602df04735746257c03aa5345ecd8259e03e82204297de70c14ae3a291ef`.
+  - `SHA256SUMS` there lists all 22,566 files; its own SHA-256 is `ca45258697af34cf5b26ee8426d8e14e3968b3e8294caccdf12173e23ce368aa`.
   - To recompute the parity table from the uploaded files, run `python scripts/aggregate_parity_upload.py .` in that folder.
 
 Reproduction:
